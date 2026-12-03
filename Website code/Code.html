@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Mapping Drug interactions - Collagen tissue healing</title>
+    <title>Drugs, Proteins and Processes in Collagen Tissue Healing</title>
     <script src="https://d3js.org/d3.v7.min.js"></script>
 
 <style>
@@ -311,23 +311,45 @@
 
 const sparqlEndpoint = "https://query.wikidata.org/sparql"; // SPARQL endpoint to query Wikidata 
 const sparqlQuery = `
+# [SPARQL] In English: "Find drugs that physically interact with proteins involved in
+#   collagen fibril organization, ECM organization or wound healing."
 SELECT DISTINCT ?drug ?drugLabel ?protein ?proteinLabel ?process ?processLabel
+# ^ Return these 6 variables (= 6 columns in the results table); DISTINCT = no duplicate rows
 WHERE {
+# ^ Everything inside { } is the pattern each result row has to match
   VALUES ?goID {
+  # ^ Let ?goID be each of these Gene Ontology IDs (string literals), one at a time
     "GO:0030199"   # collagen fibril organization
     "GO:0030198"   # extracellular matrix organization
     "GO:0042060"   # wound healing
   }
-  ?process wdt:P686 ?goID .
-  ?protein wdt:P682 ?process ;
-           wdt:P129|^wdt:P129 ?drug .   # interaction in either direction
-  ?drug wdt:P715 [] .                   # must have a DrugBank ID
+  ?process wdt:P686 ?goID .     
+  # ^ Triple: "?process has Gene Ontology ID (P686) ?goID" -> finds the Wikidata items of these 3 processes
+
+  ?protein wdt:P682 ?process .            
+  # ^ Triple: "?protein has biological process (P682) ?process" -> proteins involved in those processes
+
+  { ?drug wdt:P129 ?protein . }         
+  # ^ Triple: "?drug physically interacts with (P129) ?protein"
+  UNION
+  # ^ UNION = OR: a row matches if EITHER the pattern above OR the one below is true
+  { ?protein wdt:P129 ?drug . }           
+  # ^ Same interaction stored the other way round: "?protein physically interacts with ?drug"
+  #   (needed because Wikidata often stores the statement on only one of the two items)
+
+  ?drug wdt:P715 ?drugbankID .            # keep only things that have a DrugBank ID 
+  # ^ Triple: "?drug has DrugBank ID (P715) ?drugbankID" -> filters results to drugs
+  #   (?drugbankID is not in SELECT, so it is used for filtering but not returned)
 
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+  # ^ Wikidata label service: fills ?drugLabel, ?proteinLabel, ?processLabel with English names
 }
-ORDER BY ?processLabel ?drugLabel
+ORDER BY ?processLabel ?drugLabel   
+# ^ Sort the rows alphabetically by process name, then by drug name
 
 `;  
+
+
 
 fetch(`${sparqlEndpoint}?query=${encodeURIComponent(sparqlQuery)}&format=json`)
   .then(response => response.json())
@@ -338,19 +360,23 @@ fetch(`${sparqlEndpoint}?query=${encodeURIComponent(sparqlQuery)}&format=json`)
     const nodes = []; // Array to hold unique nodes (drugs, proteins AND processes)
     const links = []; // Array to hold links (interactions)
 
-    results.forEach(result => {
+    // [LOOP] forEach = runs once per SPARQL result row ("result" = current row).
+    //   Takes the Wikidata URI (.value) of the drug, protein and process from the
+    //   JSON and stores them as ids for the duplicate checks and links below.
+
+    results.forEach(result => { 
       const drug = result.drug.value;
       const protein = result.protein.value;
       const process = result.process.value;
 
-      // Add unique nodes
+      // Adds unique nodes
       if (!nodes.some(node => node.id === drug)) { // if no nodes have the same id as the drug, add it to the nodes array
         nodes.push({ id: drug, label: result.drugLabel.value, type: "drug" });
       }
-      if (!nodes.some(node => node.id === protein)) { //
+      if (!nodes.some(node => node.id === protein)) { // same as above but for protein
         nodes.push({ id: protein, label: result.proteinLabel.value, type: "protein" });
       }
-      if (!nodes.some(node => node.id === process)) {  // if no nodes have the same id as the process, add it to the nodes array
+      if (!nodes.some(node => node.id === process)) {  // same as above but for process
         nodes.push({ id: process, label: result.processLabel.value, type: "process" });
       }
 
@@ -398,7 +424,9 @@ function createInteractiveNetwork(nodes, links) {
     neighbors.get(l.target).add(l.source);
   });
 
-  // 2. One helper for node size
+  //   2. Node radius: process = 16, drug = 4, protein = 4 + 1.5*sqrt(degree)
+  //    (bigger for more connections). Each return exits early,
+  //    so the last line is the "else" for proteins. Used for circles, collisions and labels.
   function r(d) {
     if (d.type === "process") return 16;
     if (d.type === "drug") return 4;
